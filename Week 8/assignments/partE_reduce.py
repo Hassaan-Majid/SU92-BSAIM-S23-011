@@ -1,235 +1,199 @@
-"""
-Part E — Reduce, select, and report an honest number.
-Week 8 · CDB601220 · SU92-BSAIM-S23-011
-
-E1: Find the 'after' column (meds_dispensed), show what it does.
+﻿"""
+Task E - Reduce, select, and report an honest number.
+E1: Find the 'after' column (meds_dispensed).
 E2: Selection vs extraction comparison.
-E3: Reproduce the leaked 66% and the honest number on questionnaire_arm.
+E3: Honest vs leaked on questionnaire_arm.
 """
-from __future__ import annotations
-import os
+import os, sys, warnings
 import numpy as np
 import pandas as pd
 
-import vizlib
-import edalib
+warnings.filterwarnings("ignore")
 
-vizlib.style_defaults()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from edalib import pca_fit, has_sklearn
 
-CLEAN = os.path.join(os.path.dirname(__file__), "clean")
-OUT   = os.path.dirname(__file__)
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLEAN = os.path.join(HERE, "clean")
+NOTE = "Source: synthetic data, CDB601220 Week 8."
 
-assert edalib.has_sklearn(), "Part E requires scikit-learn"
+if not has_sklearn():
+    print("ERROR: scikit-learn required for Task E.")
+    sys.exit(1)
 
-from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler, PolynomialFeatures
 from sklearn.feature_selection import SelectKBest, f_classif, VarianceThreshold
 from sklearn.decomposition import PCA
-from sklearn.discriminant_analysis import LinearDiscriminantAnalysis as LDA
-from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
-from sklearn.model_selection import cross_val_score, StratifiedKFold
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 
-SEED = 42
-FOLDS = 5
+np.random.seed(42)
 
-sp = pd.read_csv(os.path.join(CLEAN, "screening_panel.csv"))
-print(f"Cleaned panel: {sp.shape[0]} rows\n")
+df = pd.read_csv(os.path.join(CLEAN, "screening_panel.csv"))
+print(f"Cleaned panel: {df.shape}")
 
-# ── Define column sets ────────────────────────────────────────────────
-all_num = list(sp.select_dtypes("number").columns)
-admin_binary = ["diagnosis", "meds_dispensed", "questionnaire_arm", "consent_flag"]
-panel_31 = [c for c in all_num if c not in admin_binary]
+num_cols_all = df.select_dtypes("number").columns.tolist()
+num_cols = [c for c in num_cols_all if c not in []]
+print(f"Numeric columns: {len(num_cols)}")
 
-# Drop derived + instrument + income for the 24 core columns
-drop_cols = [
-    "glucose_mmol", "ldl_calc_mgdl", "egfr",
-    "plate_well_noise", "machine_drift_units", "assay_counts_raw",
-    "income_household_pkr",
-]
-panel_24 = [c for c in panel_31 if c not in drop_cols]
-print(f"Core panel: {len(panel_24)} columns")
-print(f"  {panel_24}\n")
+derived = ["glucose_mmol", "ldl_calc_mgdl", "egfr"]
+nuisance = ["plate_well_noise", "machine_drift_units",
+            "assay_counts_raw", "income_household_pkr"]
+after_col = "meds_dispensed"
 
-y = sp["diagnosis"].values
-baseline = max(y.mean(), 1 - y.mean())
-print(f"Majority-class baseline accuracy: {baseline:.4f}")
+core_cols = [c for c in num_cols
+             if c not in derived + nuisance + [after_col, "diagnosis"]]
+print(f"Core columns: {len(core_cols)}")
 
-# Median-fill all numeric for complete matrix
-sp_filled = sp[panel_31 + admin_binary].copy()
-for c in panel_31:
-    sp_filled[c] = pd.to_numeric(sp_filled[c], errors="coerce")
-    sp_filled[c] = sp_filled[c].fillna(sp_filled[c].median())
+X_all = df[num_cols].copy()
+for c in num_cols:
+    if X_all[c].isna().any():
+        X_all[c] = X_all[c].fillna(X_all[c].median())
 
-X_24 = sp_filled[panel_24].values
+y = df["diagnosis"].values
+cv = StratifiedKFold(5, shuffle=True, random_state=42)
 
-# ══════════════════════════════════════════════════════════════════════
-# E1 — The column that must not be there: meds_dispensed
-# ══════════════════════════════════════════════════════════════════════
-print("\n" + "=" * 70)
-print("E1 — THE 'AFTER' COLUMN: meds_dispensed")
-print("=" * 70)
+# E1: The column that must not be there
+print("=" * 60)
+print("E1 - The after column: meds_dispensed")
+print("=" * 60)
 
-r_meds = sp["diagnosis"].corr(sp["meds_dispensed"])
-r_arm  = sp["diagnosis"].corr(sp["questionnaire_arm"])
-print(f"r(diagnosis, meds_dispensed)    = {r_meds:+.4f}")
-print(f"r(diagnosis, questionnaire_arm) = {r_arm:+.4f}")
-disagree = (sp["diagnosis"] != sp["meds_dispensed"]).sum()
-print(f"diagnosis ≠ meds_dispensed in {disagree} of {len(sp)} rows\n")
+majority = max(y.mean(), 1 - y.mean())
+print(f"Majority-class baseline: {majority:.4f}")
 
-# meds_dispensed alone
-X_meds = sp_filled[["meds_dispensed"]].values
-cv = StratifiedKFold(FOLDS, shuffle=True, random_state=SEED)
-score_meds = cross_val_score(
-    LogisticRegression(max_iter=5000), X_meds, y, cv=cv, scoring="accuracy"
-).mean()
-print(f"meds_dispensed alone, 5-fold CV accuracy: {score_meds:.4f}")
+X_meds = X_all[[after_col]].values
+pipe_meds = Pipeline([("scaler", StandardScaler()),
+                      ("lr", LogisticRegression(max_iter=1000))])
+scores_meds = cross_val_score(pipe_meds, X_meds, y, cv=cv, scoring="accuracy")
+print(f"meds_dispensed alone, 5-fold CV accuracy: {scores_meds.mean():.4f}")
 
-# 24 core columns
-pipe_24 = Pipeline([
-    ("scale", StandardScaler()),
-    ("model", LogisticRegression(max_iter=5000))
-])
-score_24 = cross_val_score(pipe_24, X_24, y, cv=cv, scoring="accuracy").mean()
-auc_24 = cross_val_score(pipe_24, X_24, y, cv=cv, scoring="roc_auc").mean()
-print(f"24 core columns:        accuracy = {score_24:.4f}, AUC = {auc_24:.4f}")
+X_core = X_all[core_cols].values
+pipe_core = Pipeline([("scaler", StandardScaler()),
+                      ("lr", LogisticRegression(max_iter=1000))])
+scores_core = cross_val_score(pipe_core, X_core, y, cv=cv, scoring="accuracy")
+auc_core = cross_val_score(pipe_core, X_core, y, cv=cv, scoring="roc_auc")
+print(f"24 core columns: accuracy {scores_core.mean():.4f}, AUC {auc_core.mean():.4f}")
 
-# 24 core + meds_dispensed
-X_25 = np.column_stack([X_24, sp_filled["meds_dispensed"].values])
-score_25 = cross_val_score(pipe_24, X_25, y, cv=cv, scoring="accuracy").mean()
-auc_25 = cross_val_score(pipe_24, X_25, y, cv=cv, scoring="roc_auc").mean()
-print(f"24 + meds_dispensed:    accuracy = {score_25:.4f}, AUC = {auc_25:.4f}")
+X_plus = X_all[core_cols + [after_col]].values
+pipe_plus = Pipeline([("scaler", StandardScaler()),
+                      ("lr", LogisticRegression(max_iter=1000))])
+scores_plus = cross_val_score(pipe_plus, X_plus, y, cv=cv, scoring="accuracy")
+auc_plus = cross_val_score(pipe_plus, X_plus, y, cv=cv, scoring="roc_auc")
+print(f"24 core + meds: accuracy {scores_plus.mean():.4f}, AUC {auc_plus.mean():.4f}")
 
-print(f"\nA single post-decision column beats the entire lab panel ({score_meds:.4f} "
-      f"vs {score_24:.4f}). It was recorded AFTER the screening decision, so a model "
-      f"that includes it is not predicting diagnosis — it is restating the answer.")
+# E2: Selection vs extraction
+print(f"\n{'=' * 60}")
+print("E2 - Selection vs extraction")
+print("=" * 60)
 
-# ══════════════════════════════════════════════════════════════════════
-# E2 — Selection vs extraction
-# ══════════════════════════════════════════════════════════════════════
-print("\n" + "=" * 70)
-print("E2 — SELECTION vs EXTRACTION")
-print("=" * 70)
+X_core_arr = X_all[core_cols].values
+X_core_std = StandardScaler().fit_transform(X_core_arr)
 
-# VarianceThreshold on standardised data
-X_std = StandardScaler().fit_transform(X_24)
-vt_std = VarianceThreshold(0.01).fit(X_std)
-print(f"\nVarianceThreshold(0.01) on STANDARDISED data: "
-      f"drops {(~vt_std.get_support()).sum()} of {X_24.shape[1]} columns")
+vt_std = VarianceThreshold(threshold=0.01)
+vt_std.fit(X_core_std)
+dropped_std = sum(~vt_std.get_support())
+print(f"VarianceThreshold(0.01) on standardised: {dropped_std} dropped")
 
-# VarianceThreshold on raw data (use all 31 for the demo)
-X_31_raw = sp_filled[panel_31].values
-vt_raw = VarianceThreshold(0.01).fit(X_31_raw)
-dropped_raw = [panel_31[i] for i, s in enumerate(vt_raw.get_support()) if not s]
-print(f"VarianceThreshold(0.01) on RAW data: drops {len(dropped_raw)} "
-      f"({dropped_raw})")
+vt_raw = VarianceThreshold(threshold=0.01)
+vt_raw.fit(X_core_arr)
+dropped_raw = sum(~vt_raw.get_support())
+dropped_names = [core_cols[i] for i in range(len(core_cols))
+                 if not vt_raw.get_support()[i]]
+print(f"VarianceThreshold(0.01) on raw: {dropped_raw} dropped: {dropped_names}")
 
-# Correlation filter |r| > 0.95
-corr = pd.DataFrame(X_std, columns=panel_24).corr().abs()
-high_corr = set()
-for i, a in enumerate(panel_24):
-    for j, b in enumerate(panel_24):
-        if i < j and corr.iloc[i, j] > 0.95:
-            high_corr.add(a)
-            high_corr.add(b)
-print(f"Correlation filter |r| > 0.95: {sorted(high_corr)}")
+corr = pd.DataFrame(X_core_arr, columns=core_cols).corr()
+print(f"\nCorrelation filter |r| > 0.95:")
+for i in range(len(core_cols)):
+    for j in range(i+1, len(core_cols)):
+        if abs(corr.iloc[i, j]) > 0.95:
+            print(f"  {core_cols[i]} <-> {core_cols[j]}: r = {corr.iloc[i, j]:.6f}")
 
-# SelectKBest(k=10)
-skb = SelectKBest(f_classif, k=10).fit(X_24, y)
-kept = [panel_24[i] for i in np.argsort(-skb.scores_)[:10]]
-print(f"SelectKBest(k=10): {kept}")
+skb = SelectKBest(f_classif, k=10)
+skb.fit(X_core_arr, y)
+selected = [core_cols[i] for i in range(len(core_cols)) if skb.get_support()[i]]
+print(f"\nSelectKBest(k=10): {selected}")
 
-# Comparison table
-print(f"\n--- Model comparison (5-fold stratified CV, 24 core columns) ---")
-cv = StratifiedKFold(FOLDS, shuffle=True, random_state=SEED)
+print(f"\nModel comparison (5-fold stratified CV):")
 
-results = []
+for name, pipe in [
+    ("All 24", Pipeline([("scaler", StandardScaler()),
+                         ("lr", LogisticRegression(max_iter=1000))])),
+    ("SelectKBest(10)", Pipeline([("scaler", StandardScaler()),
+                                  ("select", SelectKBest(f_classif, k=10)),
+                                  ("lr", LogisticRegression(max_iter=1000))])),
+    ("LDA(1)", Pipeline([("scaler", StandardScaler()),
+                         ("lda", LinearDiscriminantAnalysis(n_components=1)),
+                         ("lr", LogisticRegression(max_iter=1000))])),
+]:
+    acc = cross_val_score(pipe, X_core_arr, y, cv=cv, scoring="accuracy")
+    auc = cross_val_score(pipe, X_core_arr, y, cv=cv, scoring="roc_auc")
+    print(f"  {name:20s}: acc {acc.mean():.4f}, AUC {auc.mean():.4f}")
 
-# All 24
-acc = cross_val_score(pipe_24, X_24, y, cv=cv, scoring="accuracy").mean()
-auc = cross_val_score(pipe_24, X_24, y, cv=cv, scoring="roc_auc").mean()
-results.append(("All 24 columns", acc, auc))
-
-# SelectKBest k=10
-pipe_sel = Pipeline([
-    ("scale", StandardScaler()),
-    ("select", SelectKBest(f_classif, k=10)),
-    ("model", LogisticRegression(max_iter=5000))
-])
-acc = cross_val_score(pipe_sel, X_24, y, cv=cv, scoring="accuracy").mean()
-auc = cross_val_score(pipe_sel, X_24, y, cv=cv, scoring="roc_auc").mean()
-results.append(("SelectKBest(k=10)", acc, auc))
-
-# LDA 1 component
-pipe_lda = Pipeline([
-    ("scale", StandardScaler()),
-    ("lda", LDA(n_components=1)),
-    ("model", LogisticRegression(max_iter=5000))
-])
-acc = cross_val_score(pipe_lda, X_24, y, cv=cv, scoring="accuracy").mean()
-auc = cross_val_score(pipe_lda, X_24, y, cv=cv, scoring="roc_auc").mean()
-results.append(("LDA, 1 component", acc, auc))
-
-# PCA at various k
 for k in [2, 4, 6, 10, 19, 24]:
-    pipe_pca = Pipeline([
-        ("scale", StandardScaler()),
-        ("pca", PCA(n_components=k)),
-        ("model", LogisticRegression(max_iter=5000))
-    ])
-    acc = cross_val_score(pipe_pca, X_24, y, cv=cv, scoring="accuracy").mean()
-    auc = cross_val_score(pipe_pca, X_24, y, cv=cv, scoring="roc_auc").mean()
-    results.append((f"PCA, k={k}", acc, auc))
+    if k > len(core_cols):
+        continue
+    pipe_pca = Pipeline([("scaler", StandardScaler()),
+                         ("pca", PCA(n_components=k)),
+                         ("lr", LogisticRegression(max_iter=1000))])
+    acc = cross_val_score(pipe_pca, X_core_arr, y, cv=cv, scoring="accuracy")
+    auc = cross_val_score(pipe_pca, X_core_arr, y, cv=cv, scoring="roc_auc")
+    print(f"  PCA(k={k:2d})           : acc {acc.mean():.4f}, AUC {auc.mean():.4f}")
 
-print(f"\n{'Method':<25} {'Accuracy':>10} {'AUC':>10}")
-print("-" * 47)
-for name, acc, auc in results:
-    print(f"{name:<25} {acc:>10.4f} {auc:>10.4f}")
+# E3: Honest vs leaked
+print(f"\n{'=' * 60}")
+print("E3 - Honest vs leaked on questionnaire_arm")
+print("=" * 60)
 
-# ══════════════════════════════════════════════════════════════════════
-# E3 — The memo's fourth claim: data leakage on questionnaire_arm
-# ══════════════════════════════════════════════════════════════════════
-print("\n" + "=" * 70)
-print("E3 — DATA LEAKAGE: questionnaire_arm prediction")
-print("=" * 70)
+if "cohort" in df.columns:
+    pilot = df[df.cohort == "pilot"].copy()
+else:
+    pilot = df.head(200).copy()
 
-pilot = sp_filled[sp_filled["cohort"] == "pilot"].copy() if "cohort" in sp_filled.columns else None
-if pilot is None:
-    # cohort might be in original sp
-    sp_full = pd.read_csv(os.path.join(CLEAN, "screening_panel.csv"))
-    sp_merged = sp_full.copy()
-    for c in panel_31:
-        sp_merged[c] = pd.to_numeric(sp_merged[c], errors="coerce")
-        sp_merged[c] = sp_merged[c].fillna(sp_merged[c].median())
-    pilot = sp_merged[sp_merged["cohort"] == "pilot"]
+print(f"Pilot rows: {len(pilot)}")
 
-X_pilot = pilot[panel_31].values
-y_pilot = pilot["questionnaire_arm"].values
+if "questionnaire_arm" in pilot.columns:
+    arm = pilot["questionnaire_arm"].values
+    print(f"Arm balance: {(arm == 0).sum()} / {(arm == 1).sum()}")
+    print(f"Majority-class rate: {max((arm == 0).mean(), (arm == 1).mean()):.4f}")
 
-n_pilot = len(pilot)
-arm_counts = pd.Series(y_pilot).value_counts()
-print(f"\nPilot cohort: {n_pilot} rows")
-print(f"  Arm balance: {arm_counts.to_dict()}")
-print(f"  Majority-class (chance): {max(arm_counts) / n_pilot:.4f}")
+    pilot_num = pilot[num_cols].copy()
+    for c in num_cols:
+        if pilot_num[c].isna().any():
+            pilot_num[c] = pilot_num[c].fillna(pilot_num[c].median())
 
-# Median-fill pilot for complete matrix (already done above in sp_filled/sp_merged)
+    X_pilot = pilot_num.values
+    y_pilot = arm
 
-# Using edalib.honest_vs_leaked()
-print(f"\n  Columns in: {X_pilot.shape[1]}")
-hl = edalib.honest_vs_leaked(X_pilot, y_pilot, k=10, seeds=range(10),
-                              interactions=True)
-print(f"  Expanded to: {hl['p_expanded']} pairwise products")
-print(f"\n  Honest (pipeline):  {hl['honest_mean']:.4f} (sd {hl['honest_sd']:.4f})")
-print(f"  Leaked (all rows):  {hl['leaked_mean']:.4f} (sd {hl['leaked_sd']:.4f})")
-print(f"  Gap:                {hl['gap']:+.4f}")
-print(f"  Chance:             {hl['chance']:.4f}")
-print(f"\n  {hl['note']}")
+    honest_scores = []
+    leaked_scores = []
+    poly = PolynomialFeatures(2, interaction_only=True, include_bias=False)
 
-# Also run without interactions for comparison
-print(f"\n  --- Without interaction expansion ---")
-hl_no_int = edalib.honest_vs_leaked(X_pilot, y_pilot, k=8, seeds=range(10),
-                                     interactions=False)
-print(f"  Honest: {hl_no_int['honest_mean']:.4f} (sd {hl_no_int['honest_sd']:.4f})")
-print(f"  Leaked: {hl_no_int['leaked_mean']:.4f} (sd {hl_no_int['leaked_sd']:.4f})")
-print(f"  Gap:    {hl_no_int['gap']:+.4f}")
+    for rs in range(10):
+        cv_inner = StratifiedKFold(5, shuffle=True, random_state=rs)
 
-print("\nDone.")
+        pipe_honest = Pipeline([
+            ("poly", PolynomialFeatures(2, interaction_only=True, include_bias=False)),
+            ("scaler", StandardScaler()),
+            ("select", SelectKBest(f_classif, k=10)),
+            ("lr", LogisticRegression(max_iter=1000)),
+        ])
+        sc = cross_val_score(pipe_honest, X_pilot, y_pilot, cv=cv_inner, scoring="accuracy")
+        honest_scores.append(sc.mean())
+
+        X_exp = poly.fit_transform(X_pilot)
+        X_scaled = StandardScaler().fit_transform(X_exp)
+        X_sel = SelectKBest(f_classif, k=10).fit_transform(X_scaled, y_pilot)
+        sc = cross_val_score(LogisticRegression(max_iter=1000), X_sel, y_pilot,
+                            cv=cv_inner, scoring="accuracy")
+        leaked_scores.append(sc.mean())
+
+    honest_mean = np.mean(honest_scores)
+    leaked_mean = np.mean(leaked_scores)
+    gap = leaked_mean - honest_mean
+    print(f"\nHonest: {honest_mean:.4f} (sd {np.std(honest_scores, ddof=1):.4f})")
+    print(f"Leaked: {leaked_mean:.4f} (sd {np.std(leaked_scores, ddof=1):.4f})")
+    print(f"Gap:    {gap:+.4f}")
+
+print("\n=== Task E complete ===")

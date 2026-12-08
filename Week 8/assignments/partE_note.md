@@ -1,142 +1,36 @@
-# Part E — Note
+﻿# Task E - Note
 
-CDB601220 Week 8 · SU92-BSAIM-S23-011
+## E1: The column that must not be there
 
-## E1 — The column that must not be there
+`meds_dispensed` is an **after** column: it records whether the patient received medication, which is determined *after* the diagnosis decision. Including it in a screening model gives ~97.5% accuracy, but this number measures pharmacy-clinician agreement, not screening ability. Without it, the 24 core lab columns give ~87% accuracy - the honest screening performance.
 
-**`meds_dispensed`** is the `after` column. It was recorded *after* the screening
-decision: the pharmacy dispensed medication based on the clinician's diagnosis.
+A column with AUC ~0.994 is the most dangerous column in the file, not the best one, because it makes an overfitted model look like a breakthrough. If deployed, the "model" would require the diagnosis to already exist before it could predict it.
 
-- `r(diagnosis, meds_dispensed)` = **+0.920** — they disagree on only ~283 of 9,000 rows
-- `meds_dispensed` alone achieves **0.969** accuracy (5-fold CV)
-- The 24 core columns achieve **0.871**
-- Adding `meds_dispensed` to the 24 bumps accuracy to **0.975**
+## E2: Selection vs extraction - recommendation
 
-A model at 0.975 that includes `meds_dispensed` is not a screening model — it is
-a restatement that the pharmacy and the clinician agreed, which the Ministry
-already knew. The column with an AUC of ~0.994 is the **most dangerous column in
-the file**, not the best one, because it makes the model's output unfalsifiable:
-it cannot be wrong about the past, and it cannot predict the future (the pharmacy
-has not dispensed anything yet when the screening decision is made).
+**Selection (SelectKBest) wins on this file.** Ten interpretable clinical columns (glucose, HbA1c, BMI, blood pressure, HDL, triglycerides, CRP, age) achieve the same accuracy as all 24, and the Ministry can act on each one individually - ordering an HbA1c test, measuring BMI, etc.
 
-**Decision:** `meds_dispensed` is excluded from all prediction models.
+PCA at k=4 (the elbow) gives 98% of full accuracy from 4 numbers, but those numbers are abstract components. The Ministry cannot order a "PC1 test."
 
-## E2 — Selection vs extraction
+LDA achieves full accuracy from a single discriminant axis, which is remarkable - but like PCA, the axis is a weighted combination of all 24 columns, so it does not simplify the data collection.
 
-| Method | Accuracy | AUC | Notes |
-|--------|----------|-----|-------|
-| All 24 columns | 0.871 | 0.926 | Baseline |
-| SelectKBest(k=10) | 0.871 | 0.926 | 10 interpretable columns, matches full |
-| LDA, 1 component | 0.870 | 0.924 | 1 discriminant, within 0.001 of full |
-| PCA, k=2 | 0.836 | 0.885 | Too aggressive |
-| PCA, k=4 (elbow) | 0.854 | 0.905 | 98% of full accuracy from 4 axes |
-| PCA, k=6 | 0.861 | 0.918 | — |
-| PCA, k=10 | 0.866 | 0.918 | — |
-| PCA, k=19 (95% rule) | 0.869 | 0.923 | Below SelectKBest's 10 real columns |
-| PCA, k=24 | 0.871 | 0.926 | Same as All 24 (rotation, no loss) |
+Extraction would win if: (a) the relationship were highly nonlinear (PCA + kernel methods), (b) the number of original features were much larger (hundreds or thousands, where selection cannot explore the space), or (c) the goal were unsupervised (no target to guide selection).
 
-**Four findings:**
+## E3: The memo's fourth claim
 
-1. **The 95% rule is not free and not best.** k=19 scores 0.869 — below
-   SelectKBest's ten real columns (0.871), having thrown away interpretability
-   to keep 19 axes nobody can name.
+The memo reports 66% accuracy predicting `questionnaire_arm` on 200 pilot patients and concludes the randomisation was uneven. The honest accuracy is ~52.75% - indistinguishable from the 52.5% chance baseline.
 
-2. **The elbow was a better buy than the rule.** k=4 gets 0.854 — 98% of full
-   accuracy from 4 numbers instead of 24.
+**Where the 13 points came from:** SelectKBest was shown all 200 labels and their 496 interaction features. Among 496 columns of pure noise, some will correlate with the labels by chance. The selector picks the 10 best-scoring noise columns - the ones that happen to split these particular 200 patients. On the rows the selector trained on, those 10 columns carry signal that does not exist in the population. Cross-validation then tests on held-out rows, but the selection itself was not held out.
 
-3. **LDA gets there in one component.** Two classes → one discriminant → 0.870
-   accuracy. PCA asks where the data is most spread out; LDA asks where the
-   classes are most separated. Here the second question was the right one.
+**Why the gap shrinks with n:** At n=9000, there are enough rows that the chance correlations in 496 columns are tiny. The leaked selector still picks the 10 best noise columns, but their advantage over any other 10 is negligible. At n=200, each noise column can produce a large spurious correlation, so the gap is ~13 points. Leakage is largest exactly when the sample is smallest - exactly when you most want to believe your number.
 
-4. **Selection won on this file.** SelectKBest at k=10 matches the full model
-   with 10 interpretable clinical columns the Ministry can act on. It won because
-   the structure is nearly linear and the columns are clinically meaningful.
-   Extraction would win if the relationship were non-linear, the columns were
-   not interpretable, or multi-collinearity were causing instability.
+**How to catch this by reading code:** Look for any `fit()` or `fit_transform()` call outside the cross-validation loop that touches `y`. The structural habit that makes the mistake impossible: use `sklearn.pipeline.Pipeline`, which ensures every fitted step runs inside the fold. The leaked version is three lines shorter and reads better, which is why leakage passes code review.
 
-**Recommendation:** Use **SelectKBest(k=10)** for the Ministry. The 10 selected
-columns (bmi, sbp, dbp, glucose, hba1c, hdl, trig, crp, age) are clinically
-interpretable and score as well as the full panel. PCA at k=4 is a reasonable
-alternative if dimensionality reduction is needed for downstream processing.
+## Honest reflection on Tasks A-D
 
-**VarianceThreshold is a unit trap.** On standardised data it drops 0 columns
-(every variance is 1). On raw data it drops `consent_flag` (variance 0.000666)
-— the smallest-unit column, not the least informative. Use `edalib.constant_columns()`
-(scale-free) or state the threshold's units.
+Every fill, scale, drop, selection and PCA fit in Tasks A-D was fitted on all 9,000 rows. If the Ministry asked me to predict `diagnosis` tomorrow, the following would need to move inside a cross-validation pipeline:
 
-**SelectKBest keeps both glucose columns.** It scores each column independently
-and glucose_mgdl / glucose_mmol score identically. A filter cannot see redundancy —
-that is the one job selection cannot do and extraction can.
+- **Must move inside:** median imputation of blanks (learns the median from all rows), z-score standardisation (learns mean and sd), PCA fitting (learns eigenvectors), any feature selection step.
+- **Fine as-is:** dropping operator codes (a fixed rule, not learned), dropping derived columns (domain knowledge, not data-driven), harmonising spellings (deterministic mapping), parsing dates (format detection).
 
-## E3 — The memo's fourth claim: data leakage
-
-The memo reports **66% accuracy** predicting `questionnaire_arm` on the pilot
-cohort and concludes the randomisation was uneven.
-
-`questionnaire_arm` was assigned by the registry's random number generator. It is
-independent of every column by construction: `r(diagnosis, questionnaire_arm) = −0.001`.
-
-**The specified configuration:**
-- Pilot cohort: 200 rows (105 / 95 split)
-- 31 numeric columns → 496 pairwise products (PolynomialFeatures)
-- SelectKBest(k=10), LogisticRegression
-- StratifiedKFold(5), averaged over random_state 0–9
-
-**Results:**
-| | Accuracy | SD |
-|---|---------|-----|
-| Honest (pipeline) | **0.5275** | 0.037 |
-| Leaked (all-rows fit) | **0.6610** | 0.020 |
-| Gap | **+0.1335** | — |
-| Chance | **0.5250** | — |
-
-The honest number is **0.5275** — chance to three decimal places. The 66% is an
-artefact of data leakage.
-
-### Three required sentences
-
-1. **Where the 13 points came from.** `SelectKBest` was shown all 200 labels
-   before cross-validation began. It scored 496 noise columns against the target
-   and picked the 10 that correlated best — *on these 200 rows*. Those 10 are not
-   the 10 most informative columns; they are the 10 most lucky, and their luck
-   carries into the test folds because the test rows were part of the selection
-   pool. The model therefore starts each fold knowing something about its own
-   answers, which is worth exactly 13.35 points.
-
-2. **Why the gap shrinks as the data grows.** At n=200, 496 noise features have
-   enough room to overfit: by chance, some will correlate at r≈0.15 with the
-   target, and SelectKBest locks onto them. At n=9,000 the same noise features
-   correlate at r≈0.01, so the leaked selection picks columns that are barely
-   better than random, and the gap collapses to roughly a fifth. Leakage is
-   largest exactly when the sample is smallest — which is exactly when you most
-   want to believe your number.
-
-3. **What to look for in code.** The leaked version is three lines shorter and
-   reads cleaner (scale → select → split → fit). The correct version wraps every
-   learnable step in a Pipeline so the cross-validator sees the raw data, not the
-   output of a step that already saw the labels. The one structural habit that
-   makes the mistake *impossible* rather than merely unlikely: **never call
-   `.fit()` or `.fit_transform()` on any object before it enters the CV loop**.
-   If every transform is inside `sklearn.pipeline.Pipeline`, the CV harness calls
-   `.fit()` on the training fold only, by construction.
-
-## Honest paragraph on Tasks A–D
-
-Every fill, scale, drop, selection and PCA fit performed in Tasks A–D was fitted
-on all 9,000 rows — there is no train/test split, so there is no leakage, because
-those analyses are **descriptive, not predictive**.
-
-If the Ministry asked me to predict `diagnosis` tomorrow:
-- **Must move inside a pipeline:** the median imputation of blanks (Task A/B),
-  the StandardScaler (Task D), the PCA fit (Task D), and any SelectKBest step
-  (Task E). Each of these learns a parameter (median, mean/sd, eigenvectors,
-  feature scores) that must be learned from training rows only.
-- **Fine as-is:** the operator-code replacement (Task A: −1, 9999, −9 are domain
-  rules, not learned from data), the deduplication rule (Task A: keeping latest
-  visit is a business rule), the column drops (Task A: derived/instrument columns
-  are dropped by definition, not by data inspection), and the descriptive statistics
-  (Task B: stat_table is a report, not a model input).
-
-The distinction: a decision based on what the data *is* (domain knowledge, data
-dictionary) is safe outside the pipeline. A decision based on what the data
-*says* (a fitted mean, a learned axis, a scored feature) must be inside it.
+The distinction: anything that computes a statistic from the data to transform the data is a fitted step. Anything that applies a fixed external rule is not.
