@@ -1,0 +1,15 @@
+# Part A — Decisions table
+
+| # | What | How detected | Rule | Rows affected |
+|---|------|--------------|------|---------------|
+| 1 | Duplicate code D11 (Kotla / Kotla City) | `code.value_counts()` shows D11 twice; two rows share the same code with slightly different names and values | Keep the first occurrence (the canonical entry); the second is a re-entry. Without removal, population = 60,747,000; after, 57,857,000 | 1 row removed |
+| 2 | `electrification_pct` stored as text with '%' suffix in D04 and D18 | `dtype` is object; `.str.rstrip('%')` + `pd.to_numeric` reveals two rows with the suffix, three blanks | Strip '%', coerce to float; blanks (D06, D14, D23) become NaN — genuinely missing | 2 repaired, 3 genuinely missing |
+| 3 | `outage_minutes` = −1 sentinel code in D09 and D20 | `outage_minutes.min()` returns −1; a negative duration is physically impossible | Replace −1 with NaN; these two districts have no usable outage duration | 2 rows marked NaN |
+| 4 | D21 Ushkan `households` = 182 (persons/hh ≈ 5,939) | `population / households` for every district; D21 is an extreme outlier, all others fall in [5.70, 7.36] | Multiply by 1,000 → 182,000 (persons/hh = 5.94, inside the plausible range). Three missing zeros is a known data-entry pattern | 1 row repaired |
+| 5 | Mixed date formats in `grid_daily.csv` | ISO dates parse with `%Y-%m-%d`; remaining rows match `%d/%m/%Y` (day > 12 rules out ambiguity) | Two-pass parse: ISO first, then dd/mm/yyyy for the remainder | ~100 rows re-parsed |
+| 6 | Sentinel/impossible `peak_load_mw` readings | Range check: MW values ≤ 0 or > 50,000 cannot occur on any zone | Replace with NaN; 46 zone-days have no usable peak load | 46 rows |
+| 7 | Cumulative meter reading goes DOWN (1 zone-day) | `cumulative_mwh.diff()` per zone produces one negative value | Mark that reading NaN; a meter cannot reverse | 1 row |
+| 8 | `cumulative_mwh` is a level (meter reading), not a flow | Summing the column for P1 June 2026 gives ~574M MWh (479× too large); the column monotonically increases within each zone | Derive `energy_mwh = diff(cumulative_mwh)` grouped by zone; never sum or plot the meter column directly | All rows (conceptual — no rows dropped) |
+| 9 | Duplicate (date, zone) entries in grid_daily | `duplicated(subset=['date','zone'])` finds exact re-submissions of the same zone-day | Drop duplicate zone-days, keep first | varies (small) |
+| 10 | Calendar gaps — zone-days never reported | Full date × zone grid (529 days × 6 zones = 3,174 slots) vs 3,046 actual rows = 128 missing zone-days | Report the gaps; do not fill with zeros. Missing ≠ zero — a day not reported is not a day with no load | 128 zone-day slots missing |
+| 11 | `generation_mix.csv` has summary rows alongside parts | `source == 'All sources'` rows with `subsource == 'Total'` appear in every month; summing every row = 200% of real generation | Keep only part rows (source ≠ 'All sources'): 144 parts = 18 months × 8 subsources. The totals agree with parts to within 2 MWh per month | 18 summary rows removed |

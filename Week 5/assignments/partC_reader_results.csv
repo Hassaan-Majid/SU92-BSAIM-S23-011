@@ -1,0 +1,6 @@
+reader,mapA_pick1,mapA_pick2,mapA_pick3,mapB_pick1,mapB_pick2,mapB_pick3,overlap_count
+R1,Dunmere,Pellbrook,Grimsby,Hollowfield,Netherby,Elmsworth,0
+R2,Pellbrook,Dunmere,Marchford,Netherby,Hollowfield,Thornbury,0
+R3,Dunmere,Grimsby,Pellbrook,Elmsworth,Hollowfield,Netherby,0
+R4,Dunmere,Pellbrook,Netherby,Hollowfield,Elmsworth,Ironbridge,0
+R5,Pellbrook,Dunmere,Grimsby,Netherby,Hollowfield,Thornbury,0
